@@ -69,7 +69,7 @@ print(json.dumps(response.json(), indent=4))
 | `year`, `condition` (1-5), `odometer` | No | If missing, the training median is used |
 | `make`, `model`, `body`, `state`, `color`, `transmission` | No | Not case-sensitive; unknown values are reported in `warnings` |
 
-The training data ends in 2014. Newer vehicles are priced like a 2014 vehicle, and the response says so.
+The training data ends with model year 2015. Newer vehicles are priced like a 2015 vehicle, and the response says so.
 
 ### Run and test locally
 

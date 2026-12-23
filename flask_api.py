@@ -18,9 +18,9 @@ artifacts = joblib.load(os.path.join(HERE, "model_artifacts.pkl"))
 imputer = artifacts['imputer']
 expected_columns = list(artifacts['columns'])
 
-# The model has no `year` column, only Vehicle_Age. The training code is not in
-# this repo; 2026 is inferred from the artifacts (median age 14, minimum age 12).
-# It must stay fixed: using today's date would shift every prediction each year.
+# The training notebook (deleted in commit 8bb2f5a, still in the git history) used
+# Vehicle_Age = 2026 - year. This must stay fixed: using today's date would shift
+# every prediction each year.
 REFERENCE_YEAR = 2026
 
 # request field -> one-hot prefix used in training
@@ -60,7 +60,8 @@ def build_features(data):
     for name, flag in (('condition', 'Condition_Missing'), ('odometer', 'Odometer_Missing')):
         value = _number(data, name)
         row[name] = np.nan if value is None else value
-        row[flag] = float(value is None)
+        # Training also flagged an odometer reading of 0 as missing.
+        row[flag] = float(value is None or (name == 'odometer' and value == 0))
 
     age, year = _number(data, 'Vehicle_Age'), _number(data, 'year')
     if age is None and year is not None:
@@ -68,13 +69,17 @@ def build_features(data):
     row['Vehicle_Age'] = np.nan if age is None else age
     if age is None:
         warnings.append("no 'year' given; used the median vehicle age")
-    elif age < 12:
-        warnings.append("vehicle is newer than the training data (2014 and earlier); "
-                        "it is priced like a 2014 vehicle")
+    elif age < 11:
+        warnings.append("vehicle is newer than the training data (2015 and earlier); "
+                        "it is priced like a 2015 vehicle")
 
     for field, prefix in CATEGORICAL.items():
         value = data.get(field)
         if value is None or not str(value).strip():
+            # Training gave missing values their own category where they were common.
+            encoded = any(row[c] for c in expected_columns if c.startswith(f"{prefix}_"))
+            if not encoded and f"{prefix}_NAN" in row:
+                row[f"{prefix}_NAN"] = 1.0
             continue
         column = f"{prefix}_{str(value).strip().upper()}"
         if column in row:

@@ -40,6 +40,17 @@ def test_missing_numbers_use_the_medians_not_zero(post):
     assert r.status_code == 200
 
 
+def test_missing_values_are_encoded_as_in_training():
+    f = features({**CAR, "odometer": 0})
+    assert f["Odometer_Missing"] == 1
+    assert f["Body_NAN"] == f["Transmission_NAN"] == 1
+    assert f["Model_NAN"] == 0
+
+
+def test_2015_is_inside_the_training_range(post):
+    assert post({**CAR, "year": 2015}).json["warnings"] == []
+
+
 def test_unknown_make_and_new_car_are_reported(post):
     r = post({**CAR, "make": "Rivian", "year": 2024})
     assert r.status_code == 200 and len(r.json["warnings"]) == 2
