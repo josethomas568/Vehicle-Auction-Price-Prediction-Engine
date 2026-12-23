@@ -1,56 +1,121 @@
+import math
 import os
-import pandas as pd
-import numpy as np
-import xgboost as xgb
+
 import joblib
-from flask import Flask, request, jsonify
+import numpy as np
+import pandas as pd
+import xgboost as xgb
+from flask import Flask, jsonify, request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 app = Flask(__name__)
 
-# Load Model and Artifacts on startup
 print("Loading model and artifacts...")
 model = xgb.XGBRegressor()
-model.load_model("xgb_auction_model.json")
-
-artifacts = joblib.load("model_artifacts.pkl")
+model.load_model(os.path.join(HERE, "xgb_auction_model.json"))
+artifacts = joblib.load(os.path.join(HERE, "model_artifacts.pkl"))
 imputer = artifacts['imputer']
-expected_columns = artifacts['columns']
+expected_columns = list(artifacts['columns'])
+
+# The model has no `year` column, only Vehicle_Age. The training code is not in
+# this repo; 2026 is inferred from the artifacts (median age 14, minimum age 12).
+# It must stay fixed: using today's date would shift every prediction each year.
+REFERENCE_YEAR = 2026
+
+# request field -> one-hot prefix used in training
+CATEGORICAL = {'make': 'Make', 'model': 'Model', 'body': 'Body', 'state': 'State',
+               'color': 'Color', 'transmission': 'Transmission'}
+
+
+class BadRequest(ValueError):
+    """The caller sent something we can't price."""
+
+
+def _number(data, name):
+    """Return a finite float, or None when the field is absent or null."""
+    value = data.get(name)
+    if value is None:
+        return None
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        raise BadRequest(f"'{name}' must be a number")
+    if not math.isfinite(value):
+        raise BadRequest(f"'{name}' must be a finite number")
+    return value
+
+
+def build_features(data):
+    """Turn a request payload into (one-row feature frame, warnings)."""
+    row = dict.fromkeys(expected_columns, 0.0)
+    warnings = []
+
+    # Already-encoded columns (e.g. "Make_FORD": 1) are accepted as they are.
+    for key in data:
+        if key in row:
+            row[key] = _number(data, key) or 0.0
+
+    # Missing numbers go in as NaN so that the training medians fill them.
+    for name, flag in (('condition', 'Condition_Missing'), ('odometer', 'Odometer_Missing')):
+        value = _number(data, name)
+        row[name] = np.nan if value is None else value
+        row[flag] = float(value is None)
+
+    age, year = _number(data, 'Vehicle_Age'), _number(data, 'year')
+    if age is None and year is not None:
+        age = REFERENCE_YEAR - year
+    row['Vehicle_Age'] = np.nan if age is None else age
+    if age is None:
+        warnings.append("no 'year' given; used the median vehicle age")
+    elif age < 12:
+        warnings.append("vehicle is newer than the training data (2014 and earlier); "
+                        "it is priced like a 2014 vehicle")
+
+    for field, prefix in CATEGORICAL.items():
+        value = data.get(field)
+        if value is None or not str(value).strip():
+            continue
+        column = f"{prefix}_{str(value).strip().upper()}"
+        if column in row:
+            row[column] = 1.0
+        elif f"{prefix}_OTHER_VAL" in row:
+            row[f"{prefix}_OTHER_VAL"] = 1.0
+            warnings.append(f"{field} '{value}' is not a category the model knows; used 'other'")
+        else:
+            warnings.append(f"{field} '{value}' is not a category the model knows; ignored")
+
+    return pd.DataFrame([row], columns=expected_columns), warnings
+
+
+@app.route('/', methods=['GET'])
+def health():
+    return jsonify({'status': 'ok'})
+
 
 @app.route('/predict', methods=['POST'])
 def predict():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Send a JSON object with the vehicle details'}), 400
     try:
-        # 1. Get JSON data from the incoming request
-        data = request.get_json()
+        base_mmr = _number(data, 'mmr')
+        if base_mmr is None:
+            raise BadRequest('Missing required baseline value: mmr')
+        features, warnings = build_features(data)
+    except BadRequest as e:
+        return jsonify({'error': str(e)}), 400
 
-        # 2. Convert to DataFrame
-        input_df = pd.DataFrame([data])
+    try:
+        predicted_delta = float(model.predict(imputer.transform(features))[0])
+    except Exception:
+        app.logger.exception("prediction failed")
+        return jsonify({'error': 'Prediction failed'}), 500
 
-        # Ensure the baseline mmr is provided
-        if 'mmr' not in input_df.columns:
-            return jsonify({'error': 'Missing required baseline value: mmr'}), 400
-
-        base_mmr = float(input_df['mmr'].iloc[0])
-
-        # 3. Quick Feature Alignment
-        input_df = pd.get_dummies(input_df)
-
-        # Reindex to match the training columns perfectly, filling missing dummies with 0
-        X_api = input_df.reindex(columns=expected_columns, fill_value=0)
-
-        # 4. Impute missing numeric values
-        X_imputed = imputer.transform(X_api)
-
-        # 5. Predict the Delta and calculate Final Price
-        predicted_delta = model.predict(X_imputed)[0]
-        final_price = base_mmr + predicted_delta
-
-        # 6. Return the JSON response
-        return jsonify({
-            'status': 'success',
-            'baseline_mmr': round(base_mmr, 2),
-            'predicted_markup_discount': round(float(predicted_delta), 2),
-            'final_predicted_price': round(float(final_price), 2)
-        })
-
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    return jsonify({
+        'status': 'success',
+        'baseline_mmr': round(base_mmr, 2),
+        'predicted_markup_discount': round(predicted_delta, 2),
+        'final_predicted_price': round(base_mmr + predicted_delta, 2),
+        'warnings': warnings,
+    })

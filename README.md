@@ -50,15 +50,33 @@ url = 'https://<YOUR-CLOUD-RUN-URL>.run.app/predict'
 
 # Example vehicle payload
 mock_vehicle_data = {
-    "year": 2020, 
-    "condition": 4.5, 
-    "odometer": 35000, 
-    "mmr": 18500, 
-    "Make_FORD": 1, 
-    "Model_F-150": 1
+    "year": 2012,
+    "condition": 3.5,
+    "odometer": 60000,
+    "mmr": 18500,
+    "make": "Ford",
+    "model": "F-150"
 }
 
 response = requests.post(url, json=mock_vehicle_data)
 print(json.dumps(response.json(), indent=4))
 ```
+### Request fields
+
+| Field | Required | Notes |
+| :--- | :--- | :--- |
+| `mmr` | Yes | Baseline market value in dollars |
+| `year`, `condition` (1-5), `odometer` | No | If missing, the training median is used |
+| `make`, `model`, `body`, `state`, `color`, `transmission` | No | Not case-sensitive; unknown values are reported in `warnings` |
+
+The training data ends in 2014. Newer vehicles are priced like a 2014 vehicle, and the response says so.
+
+### Run and test locally
+
+```bash
+pip install -r requirements.txt pytest
+flask --app flask_api run --port 5000
+pytest
+```
+
 Developed by Jose Thomas as a demonstration of end-to-end MLOps and advanced predictive modeling.
