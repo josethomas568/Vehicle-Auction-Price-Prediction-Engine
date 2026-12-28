@@ -1,64 +1,59 @@
-# Vehicle Auction Price Prediction Engine (REST API)
+# Vehicle auction price prediction
 
-A scalable machine learning pipeline and serverless REST API deployed on Google Cloud Run, designed to predict the wholesale auction markup or discount of used vehicles. 
+What will a used car sell for at a wholesale auction? This project predicts the price from the car's details and its market value, and serves the model as a REST API.
 
-By implementing a **residual delta strategy** using gradient-boosted trees (XGBoost), this engine effectively bypasses dominant linear target leakage to drive a massive **74.48% improvement in RMSE** over baseline regression models (up from an initial 12% improvement).
+**Result:** a typical error (RMSE) of $1,475 with XGBoost, against $5,085 for a linear model with the same target.
 
-## The Business Problem
-When pricing vehicles at wholesale auctions, base valuations like the Manheim Market Report (MMR) establish a near-perfect 1:1 linear correlation with the final selling price. 
+| Model | Target | RMSE |
+|---|---|---|
+| Linear regression | Price | $5,778 |
+| Linear regression | Price minus market value | $5,085 |
+| **XGBoost** | **Price minus market value** | **$1,475** |
 
-Traditional machine learning models fed both the vehicle features and the `mmr` suffer from **target leakage**. The models lazily split on the dominant linear feature (`mmr`) and fail to learn how the actual vehicle characteristics (condition, age, mileage, title status, color) influence the final bid.
+## The main idea
 
-## Residual Delta Strategy
-To force the model to learn the value of specific vehicle traits, the architecture was redesigned to predict the **markup or discount (delta)** rather than the absolute price:
+Auctions already have a market value for each car, the Manheim Market Report (MMR). It is so close to the sale price that a model can lean on it and learn little about the car itself.
 
-`Target (y) = Selling Price - MMR`
+So the model predicts the difference instead:
 
-By stripping the base price out of the training features, the gradient-boosted trees dedicated 100% of their computational power to evaluating how the 89 engineered features drive the final auction price above or below the market average. The base `mmr` is then added back post-inference to calculate the final predicted price.
+```
+target = selling price - MMR
+```
 
-## Model Performance
-Trained on a 500,000+ record wholesale auction dataset, the models were evaluated on their ability to predict the final absolute selling price.
+It learns how condition, mileage, age, make, body, color and state move a car above or below the market. The API then adds the MMR back to give a price. The model uses 88 features and was trained on more than 500,000 auction records.
 
-| Model | Strategy | RMSE | Improvement |
-| :--- | :--- | :--- | :--- |
-| **Linear Regression** | Absolute Price (Baseline) | $5,778.36 | Baseline |
-| **Linear Regression** | Residual Delta | $5,084.95 | +12.00% |
-| **XGBoost Regressor** | Residual Delta | **$1,474.82** | **+74.48%** |
+## Run the API
 
----
+The trained model is in this repository. It was saved with scikit-learn 1.6.1 and fails to load correctly in newer versions, so install that version.
 
-## Tech Stack & Architecture
-* Data Engineering & EDA: `pandas`, `numpy`, `seaborn`, `matplotlib`
-* Machine Learning: `xgboost`, `scikit-learn`
-* API Development:`Flask`, `gunicorn`, `joblib`
-* Cloud Deployment:`Docker`, Google Cloud Run, Artifact Registry, `gcloud` CLI
-
----
-
-## Live API Endpoint
-The winning XGBoost model is containerized and deployed as a serverless REST API on Google Cloud Platform. 
-
-### Example Request
-You can query the live engine using `curl` or Python's `requests` library:
+```bash
+pip install flask pandas numpy xgboost joblib "scikit-learn==1.6.1"
+flask --app flask_api run --port 5000
+```
 
 ```python
 import requests
-import json
 
-# The live Google Cloud Run endpoint
-url = 'https://<YOUR-CLOUD-RUN-URL>.run.app/predict'
-
-# Example vehicle payload
-mock_vehicle_data = {
-    "year": 2020, 
-    "condition": 4.5, 
-    "odometer": 35000, 
-    "mmr": 18500, 
-    "Make_FORD": 1, 
-    "Model_F-150": 1
+car = {
+    "mmr": 18500,           # market value, required
+    "Vehicle_Age": 3,       # years
+    "odometer": 35000,      # miles
+    "condition": 4.5,       # 1 to 5
+    "Make_FORD": 1,
+    "Model_F-150": 1,
+    "Body_SUPERCREW": 1,
+    "Transmission_AUTOMATIC": 1,
 }
-
-response = requests.post(url, json=mock_vehicle_data)
-print(json.dumps(response.json(), indent=4))
+print(requests.post("http://localhost:5000/predict", json=car).json())
+# final_predicted_price: 18543.66
 ```
-Developed by Jose Thomas as a demonstration of end-to-end MLOps and advanced predictive modeling.
+
+Use the exact feature names. The API ignores a name that it does not know, such as `year`, without an error.
+
+The `Dockerfile` builds the same service for Google Cloud Run.
+
+## Limits
+
+- The table does not include the simplest baseline, which is the MMR alone. That comparison would show how much the model really adds.
+- The training notebook is not in this repository, so the scores cannot be reproduced from here.
+- `requirements.txt` does not fix the library versions yet.
